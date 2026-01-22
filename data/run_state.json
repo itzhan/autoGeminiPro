@@ -1,0 +1,20 @@
+{
+  "run_id": "1768046306",
+  "picked_inputs": true,
+  "gmail_email": "tubmanschleichdf828@gmail.com",
+  "gmail_password": "3losz9upj",
+  "gmail_totp_secret": "eo5kq6hyust7ctsyb3nuu7kyxx3c2xmf",
+  "gmail_line_index": 1,
+  "card_number": "4549240615909746",
+  "card_exp": "1131",
+  "card_cvv": "217",
+  "card_line_index": 0,
+  "browser_opened": true,
+  "proxy_raw": "107.150.96.59:443:23C5NMAN:VCSQ25VD",
+  "debug_port": 53906,
+  "dir_id": "a1b261f7a307d94a02de94b81daa3bc9",
+  "window_name": "tubmanschleichdf828",
+  "logged_in": true,
+  "offer_url": "https://services.sheerid.com/verify/67c8c14f5f17a83b745e3f82/?verificationId=69623f03d9526d4cff9130e7",
+  "url_appended": true
+}
