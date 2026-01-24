@@ -52,7 +52,7 @@ def get_2fa_code(secret: str) -> str:
 def main() -> None:
     """连接到浏览器并执行操作。"""
     # 设置调试端口（从 muhao 日志中获取）
-    DEBUG_PORT = 61511
+    DEBUG_PORT = 51952
 
     # 连接到浏览器
     browser, tab = attach_by_port(DEBUG_PORT)
@@ -112,7 +112,6 @@ def main() -> None:
     #     time.sleep(10)
     #     eli_tab.ele("@text()=Subscribe").click()
     
-    tab.ele("@text()=Save card").click()
     
     
     # # oauth授权

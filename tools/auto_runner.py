@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Callable, List, Optional, Tuple, Type
 
 from auto_browser import (
@@ -13,6 +14,7 @@ from auto_io import append_url_lines
 from auto_step import step_pause
 from auto_types import Job, NoStudentOfferUrlError, OfferNotAvailableError
 from auto_utils import retry
+from auto_verify import verify_sheerid_urls
 
 
 def _is_no_student_offer_url_error(exc: BaseException) -> bool:
@@ -37,7 +39,65 @@ def _is_offer_not_available_error(exc: BaseException) -> bool:
     return False
 
 
-def run_phase1(job: Job, *, max_attempts: int, base_delay_s: float, backoff: float, api_key: str, debug: bool) -> Job:
+def _auto_verify_job(job: Job, *, api_key: str, debug: bool) -> None:
+    if not api_key or not job.offer_url or job.offer_already_verified:
+        return
+    for attempt in range(1, 4):
+        try:
+            result_map, summary = verify_sheerid_urls([job.offer_url], api_key=api_key, debug=debug)
+            ok, err = result_map.get(job.offer_url, (False, "未返回该 URL 的结果"))
+            job.sheerid_auto_verify_ok = ok
+            job.error_sheerid_auto_verify = "" if ok else err
+            if ok:
+                try:
+                    _, tab = attach_by_port(int(job.port))
+                    tab.refresh()
+                    time.sleep(2)
+                except Exception:
+                    pass
+                try:
+                    total_cost = summary.get("total_cost")
+                    last_quota = summary.get("last_quota")
+                    if total_cost is not None or last_quota is not None:
+                        print(f"[{job.idx}] 验证消耗：cost={total_cost} 剩余quota={last_quota}")
+                except Exception:
+                    pass
+                break
+        except Exception as e:  # noqa: BLE001
+            job.sheerid_auto_verify_ok = False
+            job.error_sheerid_auto_verify = str(e)
+
+        # 失败则刷新页面重试（最多 3 次）
+        try:
+            _, tab = attach_by_port(int(job.port))
+            tab.refresh()
+            time.sleep(2)
+            url = apply_student_offer_get_url(tab)
+            job.offer_url = url.url
+            job.offer_already_verified = bool(url.already_verified)
+            if job.offer_already_verified:
+                job.sheerid_auto_verify_ok = True
+                job.error_sheerid_auto_verify = ""
+                break
+            if not job.offer_url:
+                job.error_sheerid_auto_verify = "刷新后未获取到 URL"
+        except Exception as e:  # noqa: BLE001
+            job.error_sheerid_auto_verify = f"刷新后获取 URL 失败：{e}"
+
+    if not job.sheerid_auto_verify_ok:
+        print(f"[{job.idx}] SheerID 自动验证失败：{job.gmail.email} err={job.error_sheerid_auto_verify}")
+
+
+def run_phase1(
+    job: Job,
+    *,
+    max_attempts: int,
+    base_delay_s: float,
+    backoff: float,
+    api_key: str,
+    debug: bool,
+    auto_verify: bool = False,
+) -> Job:
     try:
         step_pause(f"[{job.idx}] Phase1 开始")
         get_url_max_attempts = int(os.environ.get("AUTO_RETRY_GET_URL_MAX", "2"))
@@ -73,6 +133,8 @@ def run_phase1(job: Job, *, max_attempts: int, base_delay_s: float, backoff: flo
         # 用户要求：如果能看到 Get student offer，直接视为“已验证”，无需 URL
         if job.offer_already_verified:
             job.sheerid_auto_verify_ok = True
+        elif auto_verify and api_key:
+            _auto_verify_job(job, api_key=api_key, debug=debug)
 
         step_pause(f"[{job.idx}] Phase1 结束（成功）")
         job.phase1_ok = True
@@ -84,7 +146,14 @@ def run_phase1(job: Job, *, max_attempts: int, base_delay_s: float, backoff: flo
     return job
 
 
-def run_phase2(job: Job, *, max_attempts: int, base_delay_s: float, backoff: float) -> Job:
+def run_phase2(
+    job: Job,
+    *,
+    max_attempts: int,
+    base_delay_s: float,
+    backoff: float,
+    wait_before_get_offer: bool = True,
+) -> Job:
     try:
         step_pause(f"[{job.idx}] Phase2 开始")
         phase2_prepare_max_attempts = int(os.environ.get("AUTO_RETRY_PHASE2_PREP_MAX", "2"))
@@ -97,19 +166,21 @@ def run_phase2(job: Job, *, max_attempts: int, base_delay_s: float, backoff: flo
             backoff=backoff,
         )
         try:
-            retry(
+            ok = retry(
                 f"[{job.idx}] 学生验证/绑卡 {job.gmail.email}",
-                lambda: student_verify_with_card_prepare_manual(tab, job.card),
+                lambda: student_verify_with_card_prepare_manual(tab, job.card, wait_before_get_offer=wait_before_get_offer),
                 max_attempts=phase2_prepare_max_attempts,
                 base_delay_s=base_delay_s,
                 backoff=backoff,
             )
-            job.phase2_ready_for_manual = True
+            job.phase2_ready_for_manual = False
             job.phase2_prepare_failed = False
+            job.phase2_ok = bool(ok)
         except Exception as e:  # noqa: BLE001
             # 用户要求：准备阶段出错也直接转人工（仍进入统一暂停），回车后算成功并记录次数
-            job.phase2_ready_for_manual = True
+            job.phase2_ready_for_manual = False
             job.phase2_prepare_failed = True
+            job.phase2_ok = False
             job.error_phase2 = str(e)
     except Exception as e:  # noqa: BLE001
         job.phase2_ok = False

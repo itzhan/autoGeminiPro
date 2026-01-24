@@ -13,6 +13,8 @@ LEGACY_EMAIL_URL_FILE = ROOT_DIR / "email_url.csv"
 LEGACY_USAGE_FILE = ROOT_DIR / "usage_record.csv"
 
 GMAIL_FILE = DATA_DIR / "gmail.csv"
+GMAIL_DONE_FILE = DATA_DIR / "gmail_done.csv"
+GMAIL_INELIGIBLE_FILE = DATA_DIR / "gmail_ineligible.csv"
 CARDS_FILE = DATA_DIR / "cards.txt"
 URL_FILE = DATA_DIR / "url.txt"
 EMAIL_URL_FILE = DATA_DIR / "email_url.csv"

@@ -35,6 +35,7 @@ class SheerIDVerifier:
         self.session.headers.update(self.HEADERS)
         self.api_key = api_key
         self.debug = debug
+        self.status_log = os.environ.get("SHEERID_STATUS_LOG", "0").strip() == "1"
         self.csrf_token: str = (os.environ.get("SHEERID_CSRF_TOKEN", "") or "").strip()
         self._csrf_acquired_at: float = time.time() if self.csrf_token else 0.0
         self._curl_cookiejar_path: Optional[str] = None
@@ -52,6 +53,10 @@ class SheerIDVerifier:
     def _log(self, message: str) -> None:
         if self.debug:
             print(f"[SheerID] {message}")
+
+    def _status(self, message: str) -> None:
+        if self.debug or self.status_log:
+            print(f"[SheerID][status] {message}")
 
     def extract_verification_id(self, url: str) -> Optional[str]:
         """从 SheerID URL 提取 verificationId"""
@@ -486,7 +491,7 @@ class SheerIDVerifier:
                     )
 
             current_step = data.get("currentStep", "")
-            self._log(f"状态: {current_step} - {data.get('message', '')}")
+            self._status(f"{current_step} - {data.get('message', '')}")
 
             if current_step in ["success", "error"]:
                 return True, data
@@ -581,6 +586,12 @@ class SheerIDVerifier:
         if current_step == "pending" and isinstance(first_result, dict) and "checkToken" in first_result:
             check_token = first_result["checkToken"]
             self._log(f"pending 状态，开始轮询（最多 {max_retries} 次）...")
+            cancel_after = int(os.environ.get("SHEERID_PENDING_CANCEL_AFTER", "40"))
+            cancel_after = max(1, min(cancel_after, max_retries))
+            max_resubmit = int(os.environ.get("SHEERID_MAX_RESUBMIT", "2"))
+            max_resubmit = max(0, max_resubmit)
+            resubmit_count = 0
+            pending_count = 0
 
             for retry in range(max_retries):
                 time.sleep(poll_interval)
@@ -592,7 +603,32 @@ class SheerIDVerifier:
                 if "checkToken" in status:
                     check_token = status["checkToken"]
 
-                self._log(f"轮询 {retry + 1}/{max_retries}...")
+                pending_count += 1
+                self._status(f"pending 轮询 {retry + 1}/{max_retries}")
+
+                if pending_count >= cancel_after and resubmit_count < max_resubmit:
+                    resubmit_count += 1
+                    pending_count = 0
+                    ok_cancel, cancel_resp = self.cancel_verification(verification_id)
+                    self._status(f"pending 超时，已取消并准备重提 (ok={ok_cancel})")
+                    self._log(f"cancel 响应: {cancel_resp}")
+                    ok2, batch_resp2 = self.batch_verify([verification_id])
+                    if not ok2 or not isinstance(batch_resp2, dict) or not batch_resp2.get("results"):
+                        return False, {"error": "取消后重新提交失败", "raw": batch_resp2}
+                    next_result = None
+                    for it in (batch_resp2.get("results") or []):
+                        if isinstance(it, dict) and it.get("verificationId") == verification_id:
+                            next_result = it
+                            break
+                    if not next_result:
+                        return False, {"error": "取消后重新提交未返回结果", "raw": batch_resp2}
+                    current_step2 = str(next_result.get("currentStep") or "")
+                    if current_step2 == "pending" and "checkToken" in next_result:
+                        check_token = next_result.get("checkToken") or check_token
+                        continue
+                    if current_step2 == "success":
+                        return True, next_result
+                    return False, next_result
 
             return False, {"error": "验证超时（pending 状态持续过久）"}
 
@@ -729,7 +765,13 @@ class SheerIDVerifier:
 
                     final_success = False
                     final_data: dict = {"error": "验证超时（pending 状态持续过久）"}
-                    for _ in range(max_retries):
+                    cancel_after = int(os.environ.get("SHEERID_PENDING_CANCEL_AFTER", "40"))
+                    cancel_after = max(1, min(cancel_after, max_retries))
+                    max_resubmit = int(os.environ.get("SHEERID_MAX_RESUBMIT", "2"))
+                    max_resubmit = max(0, max_resubmit)
+                    resubmit_count = 0
+                    pending_count = 0
+                    for retry in range(max_retries):
                         time.sleep(poll_interval)
                         done, status = self.check_status(check_token)
                         if isinstance(status, dict) and "checkToken" in status:
@@ -737,6 +779,35 @@ class SheerIDVerifier:
                         if done:
                             final_data = status if isinstance(status, dict) else {"raw": status}
                             final_success = bool(isinstance(status, dict) and status.get("currentStep") == "success")
+                            break
+                        pending_count += 1
+                        self._status(f"vid={vid} pending 轮询 {retry + 1}/{max_retries}")
+                        if pending_count >= cancel_after and resubmit_count < max_resubmit:
+                            resubmit_count += 1
+                            pending_count = 0
+                            ok_cancel, cancel_resp = self.cancel_verification(vid)
+                            self._status(f"vid={vid} pending 超时，已取消并准备重提 (ok={ok_cancel})")
+                            self._log(f"cancel 响应: {cancel_resp}")
+                            ok2, batch_resp2 = self.batch_verify([vid])
+                            if not ok2 or not isinstance(batch_resp2, dict) or not batch_resp2.get("results"):
+                                final_success = False
+                                final_data = {"error": "取消后重新提交失败", "raw": batch_resp2}
+                                break
+                            next_result = None
+                            for it in (batch_resp2.get("results") or []):
+                                if isinstance(it, dict) and it.get("verificationId") == vid:
+                                    next_result = it
+                                    break
+                            if not next_result:
+                                final_success = False
+                                final_data = {"error": "取消后重新提交未返回结果", "raw": batch_resp2}
+                                break
+                            current_step2 = str(next_result.get("currentStep") or "")
+                            if current_step2 == "pending" and "checkToken" in next_result:
+                                check_token = next_result.get("checkToken") or check_token
+                                continue
+                            final_data = next_result
+                            final_success = current_step2 == "success"
                             break
 
                     items.append(

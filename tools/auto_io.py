@@ -10,6 +10,8 @@ from auto_paths import (
     CARDS_FILE,
     EMAIL_URL_FILE,
     GMAIL_FILE,
+    GMAIL_DONE_FILE,
+    GMAIL_INELIGIBLE_FILE,
     LEGACY_GMAIL_FILE,
     URL_FILE,
     USAGE_FILE,
@@ -48,13 +50,11 @@ def _migrate_gmail_txt_to_csv() -> None:
         if len(parts) < 3:
             continue
         email, password, totp = parts[0], parts[1], parts[2]
-        used = parts[3] if len(parts) >= 4 else "0"
-        eligible = parts[4] if len(parts) >= 5 else "0"
-        rows.append([email, password, totp, used, eligible])
+        rows.append([email, password, totp])
     GMAIL_FILE.parent.mkdir(parents=True, exist_ok=True)
     with GMAIL_FILE.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["邮箱", "密码", "2fa", "是否已经注册", "是否有资格"])
+        writer.writerow(["邮箱", "密码", "2fa"])
         writer.writerows(rows)
     os.replace(LEGACY_GMAIL_FILE, LEGACY_GMAIL_FILE.with_suffix(".txt.bak"))
 
@@ -75,11 +75,11 @@ def read_gmail_rows() -> List[List[str]]:
                 header_checked = True
                 if row and row[0].strip().lower() in {"email", "邮箱"}:
                     continue
-            # 规范到 5 列：email, password, totp, used, eligible
+            # 规范到 3 列：email, password, totp
             parts = [c.strip() for c in row]
-            while len(parts) < 5:
+            while len(parts) < 3:
                 parts.append("")
-            rows.append(parts[:5])
+            rows.append(parts[:3])
     return rows
 
 
@@ -87,12 +87,46 @@ def write_gmail_rows(rows: List[List[str]]) -> None:
     GMAIL_FILE.parent.mkdir(parents=True, exist_ok=True)
     with GMAIL_FILE.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["邮箱", "密码", "2fa", "是否已经注册", "是否有资格"])
+        writer.writerow(["邮箱", "密码", "2fa"])
         for row in rows:
             parts = [str(c or "").strip() for c in (row or [])]
-            while len(parts) < 5:
+            while len(parts) < 3:
                 parts.append("")
-            writer.writerow(parts[:5])
+            writer.writerow(parts[:3])
+
+
+def _append_gmail_row(path, row: List[str], header: List[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    exists = path.exists()
+    with path.open("a", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        if not exists:
+            writer.writerow(header)
+        parts = [str(c or "").strip() for c in (row or [])]
+        while len(parts) < len(header):
+            parts.append("")
+        writer.writerow(parts[: len(header)])
+
+
+def append_gmail_done_row(row: List[str], card_number: str) -> None:
+    parts = [str(c or "").strip() for c in (row or [])]
+    while len(parts) < 3:
+        parts.append("")
+    parts.append(str(card_number or "").strip())
+    _append_gmail_row(GMAIL_DONE_FILE, parts, ["邮箱", "密码", "2fa", "卡号"])
+
+
+def append_gmail_ineligible_row(row: List[str]) -> None:
+    parts = [str(c or "").strip() for c in (row or [])]
+    while len(parts) < 3:
+        parts.append("")
+    _append_gmail_row(GMAIL_INELIGIBLE_FILE, parts, ["邮箱", "密码", "2fa"])
+
+
+def remove_gmail_row(rows: List[List[str]], idx: int) -> List[str] | None:
+    if idx < 0 or idx >= len(rows):
+        return None
+    return rows.pop(idx)
 
 
 def reserve_gmail_accounts(count: int) -> Tuple[List[GmailAccount], List[int], List[List[str]]]:
@@ -101,10 +135,6 @@ def reserve_gmail_accounts(count: int) -> Tuple[List[GmailAccount], List[int], L
     indices: List[int] = []
     for idx, parts in enumerate(rows):
         if len(parts) < 3:
-            continue
-        used_flag = parts[3] if len(parts) >= 4 else ""
-        eligible_flag = parts[4] if len(parts) >= 5 else ""
-        if used_flag == "1" or eligible_flag == "0":
             continue
         accounts.append(GmailAccount(email=parts[0], password=parts[1], totp_secret=parts[2]))
         indices.append(idx)
@@ -119,8 +149,8 @@ def reserve_cards(count: int) -> Tuple[List[Card], List[int], List[str]]:
     migrate_legacy_data_files()
     lines = read_lines(CARDS_FILE)
     parsed: List[Tuple[int, Card]] = []
-    max_total_uses_per_card = 6
-    max_parallel_uses_per_card = 6
+    max_total_uses_per_card = 10
+    max_parallel_uses_per_card = 10
     for idx, raw in enumerate(lines):
         s = raw.strip()
         if not s or s.startswith("#"):
@@ -185,16 +215,9 @@ def mark_gmail_used(rows: List[List[str]], idx: int) -> None:
     if idx < 0 or idx >= len(rows):
         return
     parts = [str(c or "").strip() for c in rows[idx]]
-    while len(parts) < 5:
+    while len(parts) < 3:
         parts.append("")
-    # data/gmail.csv 格式：
-    # 邮箱,密码,2fa,是否已经注册,是否有资格
-    # 是否已经注册: 1=已注册（Phase2 成功）
-    # 是否有资格: 1=有资格，0=无资格
-    parts[3] = "1"
-    if not parts[4]:
-        parts[4] = "1"
-    rows[idx] = parts[:5]
+    rows[idx] = parts[:3]
 
 
 def mark_gmail_used_and_persist(rows: List[List[str]], idx: int) -> None:
@@ -207,13 +230,9 @@ def mark_gmail_ineligible(rows: List[List[str]], idx: int) -> None:
     if idx < 0 or idx >= len(rows):
         return
     parts = [str(c or "").strip() for c in rows[idx]]
-    while len(parts) < 5:
+    while len(parts) < 3:
         parts.append("")
-    # 第4列 used 默认 0；第5列 eligible=0
-    if not parts[3]:
-        parts[3] = "0"
-    parts[4] = "0"
-    rows[idx] = parts[:5]
+    rows[idx] = parts[:3]
 
 
 def mark_gmail_ineligible_and_persist(rows: List[List[str]], idx: int) -> None:
@@ -235,28 +254,13 @@ def increment_card_used(lines: List[str], idx: int) -> None:
         parts[3] = str(used_count + 1)
     else:
         parts.append("1")
-    # 保留第5列绑定邮箱（如果有）
-    if len(parts) >= 5:
-        lines[idx] = " ".join(parts[:5])
-    else:
-        lines[idx] = " ".join(parts[:4])
-
-
-def _parse_card_bound_emails(s: str) -> List[str]:
-    out: List[str] = []
-    for raw in (s or "").split(","):
-        e = raw.strip()
-        if e and e not in out:
-            out.append(e)
-    return out
+    lines[idx] = " ".join(parts[:4])
 
 
 def increment_card_used_and_bind_email(lines: List[str], idx: int, email: str) -> None:
     """
     data/cards.txt 格式（兼容旧格式）：
     number exp cvv [used_count] [bound_emails]
-
-    bound_emails：用英文逗号分隔的邮箱列表（无空格）。
     """
     parts = lines[idx].strip().split()
     if len(parts) < 3:
@@ -272,23 +276,8 @@ def increment_card_used_and_bind_email(lines: List[str], idx: int, email: str) -
         parts[3] = str(used_count + 1)
     else:
         parts.append("1")
-
-    # 再绑定邮箱到第5列（如果已有则追加去重）
-    email = (email or "").strip()
-    existing = parts[4] if len(parts) >= 5 else ""
-    emails = _parse_card_bound_emails(existing)
-    if email and email not in emails:
-        emails.append(email)
-    if emails:
-        if len(parts) >= 5:
-            parts[4] = ",".join(emails)
-            parts = parts[:5]
-        else:
-            parts = parts[:4] + [",".join(emails)]
-    else:
-        parts = parts[:4]
-
-    lines[idx] = " ".join(parts)
+    # 不再记录邮箱，仅增加次数
+    lines[idx] = " ".join(parts[:4])
 
 
 def append_url_lines(urls: List[str]) -> None:

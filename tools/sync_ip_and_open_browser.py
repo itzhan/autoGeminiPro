@@ -330,7 +330,7 @@ def pick_available_proxy(rows: Dict[str, RecordEntry], online: List[ProxyInfo]) 
         if int(ent.disabled) == 1:
             continue
         used = int(ent.use_count)
-        if used >= 6:
+        if used >= 10:
             continue
         candidates.append((used, p))
     if not candidates:
@@ -350,6 +350,22 @@ def increment_use_count(rows: Dict[str, RecordEntry], proxy: ProxyInfo) -> None:
     ent.use_count = int(ent.use_count) + 1
     rows[k] = ent
     save_records(rows)
+
+
+def count_available_capacity(rows: Dict[str, RecordEntry], online: List[ProxyInfo]) -> int:
+    online_by_raw: Dict[str, ProxyInfo] = {}
+    for p in online:
+        online_by_raw[p.record_key] = p
+    cnt = 0
+    for proxy_raw in online_by_raw.keys():
+        ent = rows.get(proxy_raw) or RecordEntry()
+        if int(ent.disabled) == 1:
+            continue
+        used = int(ent.use_count)
+        if used >= 10:
+            continue
+        cnt += max(0, 10 - used)
+    return cnt
 
 
 def decrement_use_count_by_proxy_raw(proxy_raw: str) -> None:
@@ -579,12 +595,12 @@ def prepare_ip_and_open_browser(*, interactive: bool = True, window_name: str | 
     rows, added = sync_records_with_online(online)
     print("同步完成：online=%d 新增=%d record=%d -> %s" % (len(online), added, len(rows), str(RECORD_CSV)))
 
-    # 2) 选择一个“use_count < 6”的在线 IP
+    # 2) 选择一个“use_count < 10”的在线 IP
     chosen = pick_available_proxy(rows, online)
     if chosen is None:
         if not interactive:
-            raise ClipProxyError("没有可用的短效IP（在线且每个最多用6次）")
-        ans = input("没有可用的短效IP（在线且每个最多用6次）。是否购买？输入1购买，其它退出：").strip()
+            raise ClipProxyError("没有可用的短效IP（在线且每个最多用10次）")
+        ans = input("没有可用的短效IP（在线且每个最多用10次）。是否购买？输入1购买，其它退出：").strip()
         if ans != "1":
             raise ClipProxyError("用户选择不购买")
         buy_resp = buy_one_proxy()
@@ -602,8 +618,56 @@ def prepare_ip_and_open_browser(*, interactive: bool = True, window_name: str | 
     port, dir_id, open_data = roxy_create_open_print_port(chosen, window_name=window_name)
     increment_use_count(rows, chosen)
     ent = rows.get(chosen.record_key) or RecordEntry()
-    print("已记录使用次数：%s use_count=%s/6" % (chosen.record_key, ent.use_count))
+    print("已记录使用次数：%s use_count=%s/10" % (chosen.record_key, ent.use_count))
 
+    return chosen.proxy_raw, int(port), dir_id, open_data
+
+
+def ensure_online_and_records(*, interactive: bool, needed: int) -> Tuple[Dict[str, RecordEntry], List[ProxyInfo]]:
+    online = fetch_online_proxies()
+    rows, added = sync_records_with_online(online)
+    print("同步完成：online=%d 新增=%d record=%d -> %s" % (len(online), added, len(rows), str(RECORD_CSV)))
+
+    if needed <= 0:
+        return rows, online
+
+    available = count_available_capacity(rows, online)
+    if available >= needed:
+        return rows, online
+
+    if not interactive:
+        raise ClipProxyError("没有可用的短效IP（在线且每个最多用10次）")
+
+    ans = input("没有足够的短效IP余量（在线且每个最多用10次）。是否购买？输入1购买，其它退出：").strip()
+    if ans != "1":
+        raise ClipProxyError("用户选择不购买")
+    buy_resp = buy_one_proxy()
+    print("购买接口返回：%s" % (buy_resp[:200] + ("..." if len(buy_resp) > 200 else "")))
+
+    # 购买后再同步一次
+    online = fetch_online_proxies()
+    rows, added = sync_records_with_online(online)
+    print("二次同步：online=%d 新增=%d record=%d" % (len(online), added, len(rows)))
+    available = count_available_capacity(rows, online)
+    if available < needed:
+        raise ClipProxyError("仍然没有足够可用IP，请检查 ClipProxy 返回/地区参数/配额")
+
+    return rows, online
+
+
+def prepare_ip_and_open_browser_cached(
+    rows: Dict[str, RecordEntry],
+    online: List[ProxyInfo],
+    *,
+    window_name: str | None = None,
+) -> Tuple[str, int, Any, Any] | None:
+    chosen = pick_available_proxy(rows, online)
+    if chosen is None:
+        return None
+    port, dir_id, open_data = roxy_create_open_print_port(chosen, window_name=window_name)
+    increment_use_count(rows, chosen)
+    ent = rows.get(chosen.record_key) or RecordEntry()
+    print("已记录使用次数：%s use_count=%s/10" % (chosen.record_key, ent.use_count))
     return chosen.proxy_raw, int(port), dir_id, open_data
 
 
